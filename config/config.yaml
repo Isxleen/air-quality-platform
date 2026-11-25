@@ -1,10 +1,6 @@
-
 database:
-  db_connection_url: "postgresql+psycopg://{username}:{password}@localhost:5432/air_quality"
-
-air_quality:
-  table_name: measurements
-  cities:
+  db_connection_url: "postgresql+psycopg://{username}:{password}@{host}:5432/air_quality"
+cities:
     Warszawa: {latitude: 52.2297, longitude: 21.0122}
     Krakow:   {latitude: 50.0647, longitude: 19.9450}
     Wroclaw:  {latitude: 51.1079, longitude: 17.0385}
@@ -13,4 +9,16 @@ air_quality:
     Katowice: {latitude: 50.2649, longitude: 19.0238}
     Lodz:     {latitude: 51.7592, longitude: 19.4560}
 
-schema_name: "air_quality"
+
+#Revisar estructura tablas bases de datos y nombres de estos, no me molan.
+air_quality:
+  table_name: "air_quality"
+
+weather:
+  table_name: "weather"
+
+schema_name: "public"
+
+start_date: "2023-01-01"
+end_date: "2026-11-01"
+

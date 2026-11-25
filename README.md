@@ -36,8 +36,6 @@ The project currently covers seven Polish cities:
 - Katowice
 - Łódź
 
-## Data sources and limitations
-
 ### Air quality
 
 [Open-Meteo Air Quality API](https://open-meteo.com/en/docs/air-quality-api), based on the CAMS (Copernicus Atmosphere Monitoring Service) model.
@@ -159,23 +157,40 @@ The primary key of the `air_quality` table is `(city_name, date)`, preventing du
 
 ## How to run
 
+### Prerequisites
+
+- Docker and Docker Compose
+- A `.env` file with database credentials
+
 ### 1. Configure environment variables
 
-Copy the environment template and add your database credentials:
+Copy the environment template and fill in your database credentials:
 
-```bash
-cp .env.example .env
-```
+### 2. Review the configuration
 
-### 2. Start the database and run ingestion
+Edit `config/config.yaml` to choose the cities, table names and date range:
+
+- `air_quality_data`: settings for the air quality ingestion.
+
+### 3. Start the database and run the ingestion
 
 ```bash
 docker compose up --build
 ```
 
-The database tables are created automatically when PostgreSQL starts for the first time, using `sql/create_tables.sql`.
+This will:
 
-### 3. Check the data load
+1. Start PostgreSQL and create the schema and tables on the first run, using `sql/create_tables.sql`.
+2. Run the air quality ingestion job.
+
+To run only the database in the background and launch a job manually:
+
+```bash
+docker compose up -d db
+docker compose run --rm ingestion python -m air_quality_platform.ingestion.cloud_cover_api config/config.yaml
+```
+
+### 4. Check the data load
 
 ```bash
 docker compose exec -T db psql -U <DB_USER> -d <DB_NAME> < sql/check_load.sql
@@ -183,12 +198,10 @@ docker compose exec -T db psql -U <DB_USER> -d <DB_NAME> < sql/check_load.sql
 
 ### Historical load vs daily load
 
-The ingestion behaviour is controlled through `config/config.yaml`:
+- When `start_date` and `end_date` are configured, the pipeline loads that historical period.
+- For air quality, if no date range is provided, the pipeline loads the current day in Polish local time.
 
-- When `start_date` and `end_date` are configured under `air_quality_data`, the pipeline loads the specified historical period.
-- When no date range is provided, the pipeline loads data for the current day in Polish local time.
-
-To start from scratch and remove the database volume:
+### Reset the environment
 
 ```bash
 docker compose down -v
