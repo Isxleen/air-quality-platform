@@ -19,4 +19,5 @@ CREATE TABLE IF NOT EXISTS public.air_quality (
     european_aqi      REAL,   
     PRIMARY KEY (city_name, date)
 );
+
  

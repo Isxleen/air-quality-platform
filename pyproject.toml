@@ -19,7 +19,7 @@ dependencies = [
 ]
 
 [project.scripts]
-air-quality-platform = "air_quality_platform.ingestion.air_quality_api:main"
+air-quality-platform = "air_quality_platform.pipeline:main"
 
 [build-system]
 requires = ["uv_build>=0.13.7,<0.14.0"]

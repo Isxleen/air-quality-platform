@@ -19,6 +19,13 @@ weather:
 
 schema_name: "public"
 
-start_date: "2023-01-01"
-end_date: "2026-11-01"
+start_date: "2023-11-01"
+end_date: "2023-11-03"
+
+paths:
+  bronze: "data/bronze"
+  silver: "data/silver"
+
+validation:
+  max_null_pct: 5
 

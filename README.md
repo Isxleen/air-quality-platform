@@ -2,7 +2,7 @@
 
 A data engineering project that collects, stores and analyses air quality data for several Polish cities, using weather conditions as explanatory variables.
 
-> **Status: Work in progress.** Phase 1 (air quality ingestion) is complete. Weather data integration and the remaining pipeline stages are planned.
+> **Status: Work in progress.** Phase 1 (air quality ingestion) and most of Phase 2 (Bronze/Silver layers, cleaning, validation, tests, idempotent loads) are complete. Gold layer and weather integration are in progress.
 
 ## Research question
 
@@ -36,20 +36,16 @@ The project currently covers seven Polish cities:
 - Katowice
 - Łódź
 
+## Data sources
+
 ### Air quality
 
 [Open-Meteo Air Quality API](https://open-meteo.com/en/docs/air-quality-api), based on the CAMS (Copernicus Atmosphere Monitoring Service) model.
 
 ### Weather (planned)
 
-[Open-Meteo Historical Weather API](https://open-meteo.com/en/docs/historical-weather-api), based on ERA5 reanalysis.
+[Open-Meteo Historical Weather API](https://open-meteo.com/en/docs/historical-weather-api), based on ERA5 reanalysis. ERA5 has a delay of several days, so the daily load for weather will use a lagged date range.
 
-### Data limitations
-
-- The air quality data is **modelled**, not measured directly by ground monitoring stations. It is not equivalent to official monitoring data from the Polish Chief Inspectorate for Environmental Protection (GIOŚ).
-- The spatial resolution is several kilometres, so local differences between neighbourhoods are not captured.
-- Historical data availability depends on the underlying dataset (reanalysis or forecast).
-- The model used, available date range and temporal resolution for the loaded period will be documented as the project develops.
 
 ## Variables
 
@@ -65,11 +61,9 @@ The project currently covers seven Polish cities:
 | `ozone` | Ozone | µg/m³ |
 | `european_aqi` | European Air Quality Index | Index (no unit) |
 
-All air quality values are hourly.
+All air quality values are hourly and stored in UTC.
 
 ### Weather (planned)
-
-The following meteorological variables are planned:
 
 - Temperature
 - Relative humidity
@@ -77,70 +71,87 @@ The following meteorological variables are planned:
 - Precipitation
 - Atmospheric pressure
 
-These variables will be used to investigate possible relationships between weather conditions and air pollution.
-
 ## Architecture
 
-### Current architecture
+The pipeline follows a Medallion architecture:
 
 ```text
 Open-Meteo API
       |
       v
-Python (extraction and loading)
+Bronze  (raw Parquet, immutable, one file per city and run)
       |
       v
-PostgreSQL
+Cleaning  ->  Validation
+      |
+      v
+Silver  (clean data: Parquet + PostgreSQL, idempotent upsert)
+      |
+      v
+Gold  (analytical tables: daily/monthly means, city comparison)  [in progress]
 ```
 
-The current setup uses Docker to run PostgreSQL and the ingestion job in separate containers.
+| Layer | Content | Location |
+|---|---|---|
+| Bronze | API response as received, plus metadata (`_source`, `_request_params`, `_batch_id`). Files are never overwritten. | `data/bronze/` |
+| Silver | Cleaned and validated data. | `data/silver/` and `public.air_quality` |
+| Gold | Analytical tables ready for analysis. | PostgreSQL (planned) |
 
-### Target architecture
+If an error-level validation rule fails, Silver is not written, but Bronze is kept so the data can be reprocessed without calling the API again.
 
-As the project evolves, the pipeline will follow a Medallion-style architecture:
+### Data quality
 
-```text
-Open-Meteo APIs
-      |
-      v
-Data ingestion (Python)
-      |
-      v
-Bronze layer (raw data)
-      |
-      v
-Silver layer (cleaned and validated data)
-      |
-      v
-Gold layer (analytical datasets)
-      |
-      v
-PostgreSQL / Parquet
-      |
-      v
-Analysis and visualisation
-```
+**Cleaning** (`processing/cleaning.py`) fixes what is safe to fix:
 
-Airflow will be introduced later to orchestrate and schedule the pipeline.
+- Correct types and UTC timestamps.
+- Duplicate rows (same city and timestamp) removed.
+- Impossible negative values set to `NaN` (never dropped silently: every change is logged).
+
+**Validation** (`processing/validation.py`) checks the data without modifying it. Each rule returns pass/fail with a level:
+
+| Rule | Level |
+|---|---|
+| Required columns present | error |
+| All configured cities present | error |
+| No duplicate keys | error |
+| No gaps in the hourly series | error |
+| Values within plausible ranges | warning |
+| Null percentage below threshold | warning |
+| Expected rows per city and local day (handles 23/25-hour clock-change days) | warning |
+
+Errors stop the pipeline; warnings are logged.
 
 ## Project structure
 
 ```text
 air-quality-platform/
 ├── config/
-│   └── config.yaml                # cities, table names, optional date range
+│   └── config.yaml                # cities, table names, dates, paths, validation
+├── data/
+│   ├── bronze/                    # raw Parquet (not versioned)
+│   ├── silver/                    # clean Parquet (not versioned)
+│   └── gold/                      # analytical outputs (not versioned)
 ├── sql/
 │   ├── create_tables.sql          # tables, primary and foreign keys
 │   └── check_load.sql             # sanity checks after a load
 ├── src/
 │   └── air_quality_platform/
-│       └── ingestion/
-│           └── air_quality_api.py # extraction and loading
-├── utility/
-│   ├── constants.py               # cities, variables, config keys
-│   └── utils.py                   # config loading, database connection
-├── data/                          # bronze / silver / gold layers (future phases)
+│       ├── pipeline.py            # entry point: Bronze -> Silver
+│       ├── ingestion/
+│       │   ├── air_quality_api.py # API extraction
+│       │   ├── weather_api.py     # weather extraction (in progress)
+│       │   └── bronze.py          # reusable Bronze writer
+│       ├── processing/
+│       │   ├── cleaning.py        # cleaning functions
+│       │   ├── validation.py      # validation rules
+│       │   └── silver.py          # Bronze -> Silver
+│       └── utility/
+│           ├── constants.py       # variables, key columns, plausible ranges
+│           └── utils.py           # config, DB connection, upsert
 ├── tests/
+│   ├── test_cleaning.py
+│   └── test_validation.py
+├── Dockerfile
 ├── docker-compose.yml
 ├── pyproject.toml
 └── README.md
@@ -148,31 +159,40 @@ air-quality-platform/
 
 ## Database model
 
-The current PostgreSQL database contains two tables:
-
 - `cities (city_name PK, latitude, longitude)`
 - `air_quality (city_name FK, date, pm10, pm2_5, carbon_monoxide, nitrogen_dioxide, sulphur_dioxide, ozone, european_aqi)`
 
-The primary key of the `air_quality` table is `(city_name, date)`, preventing duplicate rows when the same period is loaded more than once.
+
+The primary key of `air_quality` is `(city_name, date)`. Loads use `INSERT ... ON CONFLICT DO UPDATE`, so running the same period twice neither fails nor duplicates rows.
 
 ## How to run
 
 ### Prerequisites
 
 - Docker and Docker Compose
-- A `.env` file with database credentials
+- [uv](https://docs.astral.sh/uv/) (only to run locally or run the tests)
 
 ### 1. Configure environment variables
 
-Copy the environment template and fill in your database credentials:
+Create a `.env` file in the project root (it is listed in `.gitignore`):
+
+```text
+POSTGRES_DB=air_quality
+POSTGRES_USER=<DB_USER>
+POSTGRES_PASSWORD=<DB_PASSWORD>
+```
 
 ### 2. Review the configuration
 
-Edit `config/config.yaml` to choose the cities, table names and date range:
+Everything is configured in `config/config.yaml`; no command-line arguments are needed:
 
-- `air_quality_data`: settings for the air quality ingestion.
+- `cities`: cities and coordinates to collect.
+- `air_quality.table_name` and `schema_name`: target table and schema.
+- `start_date` / `end_date`: date range to load (optional, see below).
+- `paths`: Bronze and Silver folders.
+- `validation.max_null_pct`: maximum percentage of nulls allowed per variable.
 
-### 3. Start the database and run the ingestion
+### 3. Start the database and run the pipeline
 
 ```bash
 docker compose up --build
@@ -180,26 +200,44 @@ docker compose up --build
 
 This will:
 
-1. Start PostgreSQL and create the schema and tables on the first run, using `sql/create_tables.sql`.
-2. Run the air quality ingestion job.
+1. Start PostgreSQL and create the tables on the first run, using `sql/create_tables.sql`.
+2. Run the pipeline (`air-quality-platform`):
+   1. **Bronze:** fetch raw data from the API and save it as Parquet in `data/bronze/`.
+   2. **Silver:** read Bronze, clean and validate it, save Parquet in `data/silver/` and upsert into PostgreSQL.
 
-To run only the database in the background and launch a job manually:
+To run only the database in the background and launch the pipeline manually:
 
 ```bash
-docker compose up -d db
-docker compose run --rm ingestion python -m air_quality_platform.ingestion.cloud_cover_api config/config.yaml
+docker compose up -d postgres
+docker compose run --rm etl
+```
+
+To run the pipeline locally instead of in Docker:
+
+```bash
+uv sync
+uv run air-quality-platform
 ```
 
 ### 4. Check the data load
 
 ```bash
-docker compose exec -T db psql -U <DB_USER> -d <DB_NAME> < sql/check_load.sql
+docker exec -i air_quality_db sh -c 'psql -U "$POSTGRES_USER" -d "$POSTGRES_DB"' < sql/check_load.sql
+```
+
+The credentials are resolved inside the container, so you do not need to export them in your terminal.
+
+### 5. Run the tests
+
+```bash
+uv run pytest -v
 ```
 
 ### Historical load vs daily load
 
 - When `start_date` and `end_date` are configured, the pipeline loads that historical period.
-- For air quality, if no date range is provided, the pipeline loads the current day in Polish local time.
+- If no date range is provided, the pipeline loads the current day in Polish local time.
+- The load is idempotent: running the same range twice does not duplicate rows.
 
 ### Reset the environment
 
@@ -207,24 +245,22 @@ docker compose exec -T db psql -U <DB_USER> -d <DB_NAME> < sql/check_load.sql
 docker compose down -v
 ```
 
-**Note:** This command deletes the persisted database data.
+**Note:** This command deletes the persisted database data. Files in `data/` are not deleted.
 
 ## Roadmap
 
-The project is being developed in the following phases:
-
-- **Phase 1 – Air quality ingestion:** Open-Meteo extraction, seven cities, historical and daily loads, PostgreSQL and Docker. Completed.
-- **Phase 1 – Weather ingestion:** Extract temperature, humidity, wind, precipitation and pressure.
-- **Phase 2 – Data processing and storage:** Data cleaning, validation, Bronze / Silver / Gold layers, Parquet storage and automated tests.
-- **Phase 3 – Pipeline orchestration:** Airflow integration, scheduled executions, retries and duplicate prevention.
-- **Phase 4 – Data analysis:** Exploratory data analysis, seasonal patterns, weather correlations and anomaly detection.
-- **Phase 5 – Visualisation and machine learning:** Build a dashboard using Streamlit or Power BI and develop a PM2.5 prediction model.
+- **Phase 1 – Air quality ingestion:** Completed.
+- **Phase 1 – Weather ingestion:** In progress (ERA5 archive API, own table and Bronze/Silver flow).
+- **Phase 2 – Data processing and storage:** Bronze, cleaning, validation, Silver, tests and idempotent loads completed. Gold layer in progress.
+- **Phase 3 – Pipeline orchestration:** Airflow integration, scheduled executions and retries.
+- **Phase 4 – Data analysis:** Exploratory analysis, seasonal patterns, weather correlations and anomaly detection.
+- **Phase 5 – Visualisation and machine learning:** Dashboard (Streamlit or Power BI) and PM2.5 prediction model.
 
 ## Possible future improvements
 
 - Compare modelled air quality data with real measurements from the GIOŚ API.
 - Introduce dbt for SQL-based transformations.
-- Improve data quality checks and pipeline monitoring.
+- Pipeline monitoring and alerting.
 
 ## Tech stack
 
@@ -233,10 +269,11 @@ The project is being developed in the following phases:
 - **API:** Open-Meteo
 - **Database:** PostgreSQL
 - **Database connectivity:** SQLAlchemy
+- **Storage:** Parquet (pyarrow)
+- **Testing:** pytest
 - **Containers:** Docker and Docker Compose
 - **Dependency management:** uv
 - **Orchestration (planned):** Apache Airflow
-- **Storage (planned):** Parquet
 - **Visualisation (planned):** Streamlit or Power BI
 - **Transformations (possible future improvement):** dbt
 

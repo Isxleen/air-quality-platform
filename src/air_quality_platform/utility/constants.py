@@ -15,6 +15,16 @@ WEATHER_VARIABLES = [
     "precipitation", "athmospheric_pressure"
 ]
 
+KEY_COLUMNS = ["city_name", "date"]
 
+PLAUSIBLE_RANGES = {
+    "pm10": (0, 1000),
+    "pm2_5": (0, 1000),
+    "carbon_monoxide": (0, 50000),
+    "nitrogen_dioxide": (0, 1000),
+    "sulphur_dioxide": (0, 1000),
+    "ozone": (0, 800),
+    "european_aqi": (0, 500),
+}
 
 

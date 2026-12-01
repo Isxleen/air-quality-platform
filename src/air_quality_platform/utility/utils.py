@@ -59,3 +59,30 @@ def get_db_connection(config):
     )
 
     return db_connection_url
+
+def upsert_dataframe(df, engine, schema_name, table_name, key_columns):
+    """Load a DataFrame via a staging table; on key conflict, update the existing row."""
+    staging = f"{table_name}_staging"
+    df.to_sql(staging, engine, if_exists="replace", index=False, schema=schema_name)
+
+    columns = ", ".join(df.columns)
+    keys = ", ".join(key_columns)
+    value_columns = [c for c in df.columns if c not in key_columns]
+
+    if value_columns:
+        updates = ", ".join(f"{c} = EXCLUDED.{c}" for c in value_columns)
+        on_conflict = f"DO UPDATE SET {updates}"
+    else:
+        on_conflict = "DO NOTHING"
+
+    insert_sql = text(f"""
+        INSERT INTO {schema_name}.{table_name} ({columns})
+        SELECT {columns} FROM {schema_name}.{staging}
+        ON CONFLICT ({keys}) {on_conflict}
+    """)
+
+    with engine.begin() as conn:
+        conn.execute(insert_sql)
+        conn.execute(text(f"DROP TABLE {schema_name}.{staging}"))
+
+    logger.info(f"Upserted {len(df)} rows into {schema_name}.{table_name}")
