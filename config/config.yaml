@@ -19,8 +19,8 @@ weather:
 
 schema_name: "public"
 
-start_date: "2023-11-01"
-end_date: "2023-11-03"
+start_date: "2023-01-01"
+end_date: "2026-11-24"
 
 paths:
   bronze: "data/bronze"

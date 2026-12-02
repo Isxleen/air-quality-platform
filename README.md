@@ -2,7 +2,7 @@
 
 A data engineering project that collects, stores and analyses air quality data for several Polish cities, using weather conditions as explanatory variables.
 
-> **Status: Work in progress.** Phase 1 (air quality ingestion) and most of Phase 2 (Bronze/Silver layers, cleaning, validation, tests, idempotent loads) are complete. Gold layer and weather integration are in progress.
+> **Status: Work in progress.** Phase 1 (air quality ingestion) and Phase 2 (Bronze/Silver/Gold layers, cleaning, validation, tests, idempotent loads) are complete. Weather integration is in progress.
 
 ## Research question
 
@@ -42,10 +42,9 @@ The project currently covers seven Polish cities:
 
 [Open-Meteo Air Quality API](https://open-meteo.com/en/docs/air-quality-api), based on the CAMS (Copernicus Atmosphere Monitoring Service) model.
 
-### Weather (planned)
+### Weather (in progress)
 
 [Open-Meteo Historical Weather API](https://open-meteo.com/en/docs/historical-weather-api), based on ERA5 reanalysis. ERA5 has a delay of several days, so the daily load for weather will use a lagged date range.
-
 
 ## Variables
 
@@ -63,7 +62,7 @@ The project currently covers seven Polish cities:
 
 All air quality values are hourly and stored in UTC.
 
-### Weather (planned)
+### Weather (in progress)
 
 - Temperature
 - Relative humidity
@@ -88,14 +87,14 @@ Cleaning  ->  Validation
 Silver  (clean data: Parquet + PostgreSQL, idempotent upsert)
       |
       v
-Gold  (analytical tables: daily/monthly means, city comparison)  [in progress]
+Gold  (analytical tables in PostgreSQL, rebuilt with SQL on every run)
 ```
 
 | Layer | Content | Location |
 |---|---|---|
 | Bronze | API response as received, plus metadata (`_source`, `_request_params`, `_batch_id`). Files are never overwritten. | `data/bronze/` |
 | Silver | Cleaned and validated data. | `data/silver/` and `public.air_quality` |
-| Gold | Analytical tables ready for analysis. | PostgreSQL (planned) |
+| Gold | Analytical tables ready for analysis. | PostgreSQL schema `gold` |
 
 If an error-level validation rule fails, Silver is not written, but Bronze is kept so the data can be reprocessed without calling the API again.
 
@@ -121,6 +120,16 @@ If an error-level validation rule fails, Silver is not written, but Bronze is ke
 
 Errors stop the pipeline; warnings are logged.
 
+### Gold tables
+
+Gold is built from Silver with SQL scripts in `sql/gold/`. Each script does `DROP` + `CREATE`, so rebuilding is idempotent. Days are cut using the Polish local time (`Europe/Warsaw`), not UTC.
+
+| Table | Content |
+|---|---|
+| `gold.air_quality_daily` | Daily means and maxima per city, plus AQI category |
+| `gold.air_quality_monthly` | Monthly means per city, season and number of bad-AQI days |
+| `gold.city_comparison` | One row per city: overall means, share of bad-AQI days and PM2.5 ranking |
+
 ## Project structure
 
 ```text
@@ -130,13 +139,17 @@ air-quality-platform/
 ├── data/
 │   ├── bronze/                    # raw Parquet (not versioned)
 │   ├── silver/                    # clean Parquet (not versioned)
-│   └── gold/                      # analytical outputs (not versioned)
+│   └── gold/                      # reserved for analytical outputs (not versioned)
 ├── sql/
-│   ├── create_tables.sql          # tables, primary and foreign keys
-│   └── check_load.sql             # sanity checks after a load
+│   ├── create_tables.sql          # schemas, tables, primary and foreign keys
+│   ├── check_load.sql             # sanity checks after a load
+│   └── gold/
+│       ├── air_quality_daily.sql
+│       ├── air_quality_monthly.sql
+│       └── city_comparison.sql
 ├── src/
 │   └── air_quality_platform/
-│       ├── pipeline.py            # entry point: Bronze -> Silver
+│       ├── pipeline.py            # entry point: API -> Bronze -> Silver -> Gold
 │       ├── ingestion/
 │       │   ├── air_quality_api.py # API extraction
 │       │   ├── weather_api.py     # weather extraction (in progress)
@@ -144,10 +157,11 @@ air-quality-platform/
 │       ├── processing/
 │       │   ├── cleaning.py        # cleaning functions
 │       │   ├── validation.py      # validation rules
-│       │   └── silver.py          # Bronze -> Silver
+│       │   ├── silver.py          # Bronze -> Silver
+│       │   └── gold.py            # runs the Gold SQL scripts
 │       └── utility/
 │           ├── constants.py       # variables, key columns, plausible ranges
-│           └── utils.py           # config, DB connection, upsert
+│           └── utils.py           # config, DB connection, upsert, SQL runner
 ├── tests/
 │   ├── test_cleaning.py
 │   └── test_validation.py
@@ -161,9 +175,9 @@ air-quality-platform/
 
 - `cities (city_name PK, latitude, longitude)`
 - `air_quality (city_name FK, date, pm10, pm2_5, carbon_monoxide, nitrogen_dioxide, sulphur_dioxide, ozone, european_aqi)`
+- `weather (city_name FK, date, temperature, relative_humidity, wind_speed, precipitation, atmospheric_pressure)` (table created, not loaded yet)
 
-
-The primary key of `air_quality` is `(city_name, date)`. Loads use `INSERT ... ON CONFLICT DO UPDATE`, so running the same period twice neither fails nor duplicates rows.
+The primary key of `air_quality` and `weather` is `(city_name, date)`. Loads use `INSERT ... ON CONFLICT DO UPDATE`, so running the same period twice neither fails nor duplicates rows.
 
 ## How to run
 
@@ -200,10 +214,11 @@ docker compose up --build
 
 This will:
 
-1. Start PostgreSQL and create the tables on the first run, using `sql/create_tables.sql`.
+1. Start PostgreSQL and create the schemas and tables on the first run, using `sql/create_tables.sql`.
 2. Run the pipeline (`air-quality-platform`):
    1. **Bronze:** fetch raw data from the API and save it as Parquet in `data/bronze/`.
    2. **Silver:** read Bronze, clean and validate it, save Parquet in `data/silver/` and upsert into PostgreSQL.
+   3. **Gold:** rebuild the analytical tables in the `gold` schema.
 
 To run only the database in the background and launch the pipeline manually:
 
@@ -226,6 +241,12 @@ docker exec -i air_quality_db sh -c 'psql -U "$POSTGRES_USER" -d "$POSTGRES_DB"'
 ```
 
 The credentials are resolved inside the container, so you do not need to export them in your terminal.
+
+To inspect Gold:
+
+```bash
+docker exec -i air_quality_db sh -c 'psql -U "$POSTGRES_USER" -d "$POSTGRES_DB" -c "SELECT * FROM gold.city_comparison ORDER BY pm2_5_rank;"'
+```
 
 ### 5. Run the tests
 
@@ -251,7 +272,7 @@ docker compose down -v
 
 - **Phase 1 – Air quality ingestion:** Completed.
 - **Phase 1 – Weather ingestion:** In progress (ERA5 archive API, own table and Bronze/Silver flow).
-- **Phase 2 – Data processing and storage:** Bronze, cleaning, validation, Silver, tests and idempotent loads completed. Gold layer in progress.
+- **Phase 2 – Data processing and storage:** Completed for air quality (Bronze, cleaning, validation, Silver, Gold, tests and idempotent loads). The weather join in Gold will follow weather ingestion.
 - **Phase 3 – Pipeline orchestration:** Airflow integration, scheduled executions and retries.
 - **Phase 4 – Data analysis:** Exploratory analysis, seasonal patterns, weather correlations and anomaly detection.
 - **Phase 5 – Visualisation and machine learning:** Dashboard (Streamlit or Power BI) and PM2.5 prediction model.
@@ -264,7 +285,7 @@ docker compose down -v
 
 ## Tech stack
 
-- **Language:** Python
+- **Language:** Python, SQL
 - **Data processing:** pandas
 - **API:** Open-Meteo
 - **Database:** PostgreSQL
@@ -279,6 +300,9 @@ docker compose down -v
 
 ## Results
 
-*Coming soon.*
+Early findings from the Gold layer (January 2023 to November 2026, modelled CAMS data):
 
-The final results will include an analysis of air quality patterns across the seven cities, seasonal variations and the relationship between pollution levels and weather conditions.
+- **Geography:** Kraków and Katowice have the highest mean PM2.5 (about 23-24 µg/m³), Gdańsk the lowest (about 13 µg/m³).
+- **Seasonality:** winter PM2.5 is roughly 2 to 4 times higher than summer in every city, and the effect is stronger in the south (Kraków: about 41 in winter vs 11 in summer) than on the coast (Gdańsk: about 18 vs 7).
+
+The relationship with weather conditions will be analysed once weather data is integrated.

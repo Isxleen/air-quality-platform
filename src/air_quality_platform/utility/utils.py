@@ -1,5 +1,6 @@
 import logging
 import os
+from pathlib import Path
 
 import yaml
 from sqlalchemy import create_engine, text
@@ -86,3 +87,11 @@ def upsert_dataframe(df, engine, schema_name, table_name, key_columns):
         conn.execute(text(f"DROP TABLE {schema_name}.{staging}"))
 
     logger.info(f"Upserted {len(df)} rows into {schema_name}.{table_name}")
+
+def run_sql_script(engine, script_path):
+    """ Execute a .sql file in a single transaction. """
+    sql = Path(script_path).read_text()
+
+    with engine.begin() as conn:
+        conn.exec_driver_sql(sql)
+        logger.info(f"Executed SQL script: {script_path}")

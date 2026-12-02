@@ -11,6 +11,7 @@ from retry_requests import retry
 from air_quality_platform.ingestion.air_quality_api import ingest_air_quality
 from air_quality_platform.ingestion.bronze import new_batch_id
 from air_quality_platform.processing.silver import process_to_silver
+from air_quality_platform.processing.gold import build_gold
 from air_quality_platform.utility.constants import (
     AIR_QUALITY_VARIABLES,
     PLAUSIBLE_RANGES,
@@ -71,6 +72,8 @@ def main():
                       dataset="air_quality", variables=AIR_QUALITY_VARIABLES,
                         ranges=PLAUSIBLE_RANGES, cities=cities,
                         batch_id=batch_id, start_date=start_date, end_date=end_date, max_null_pct=max_null_pct)
+
+    build_gold(engine, PROJECT_ROOT / "sql")
 
     logger.info("Pipeline finished successfully.")
 

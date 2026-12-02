@@ -1,5 +1,7 @@
 CREATE SCHEMA IF NOT EXISTS public;
 
+CREATE SCHEMA IF NOT EXISTS gold;
+
 
 CREATE TABLE IF NOT EXISTS public.cities (
     city_name  TEXT PRIMARY KEY,
